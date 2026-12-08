@@ -265,8 +265,12 @@ class ClickImage(QLabel):
 
 
 class CalibrationDialog(QDialog):
-    def __init__(self, frame: np.ndarray, parent=None):
+    """suggestion: bu video için kayıtlı (önerilen) kalibrasyon varsa 'Önerilen noktaları seç' butonu
+    4 noktayı ve ölçüleri tek tıkla doldurur."""
+
+    def __init__(self, frame: np.ndarray, parent=None, suggestion: Calibration | None = None):
         super().__init__(parent)
+        self.suggestion = suggestion
         self.setWindowTitle("Kalibrasyon: 4 nokta seçin")
         lay = QVBoxLayout(self)
         lay.setSizeConstraint(QLayout.SetMinimumSize)  # pencere içeriğe göre büyüsün, öğeler üst üste binmesin
@@ -287,11 +291,32 @@ class CalibrationDialog(QDialog):
         form.addRow("Uzunluk (yol boyunca, 2→3):", self.l)
         lay.addLayout(form)
         bb = QDialogButtonBox()
+        self.btn_suggest = QPushButton("★  Önerilen noktaları seç")
+        self.btn_suggest.clicked.connect(self.apply_suggestion)
+        if suggestion is None:
+            self.btn_suggest.setEnabled(False)
+            self.btn_suggest.setToolTip("Bu video için kayıtlı/önerilen kalibrasyon yok")
+        else:
+            self.btn_suggest.setToolTip(suggestion.info.get("aciklama", "Kayıtlı kalibrasyonun noktaları ve ölçüleri"))
         self.ok = bb.addButton("Kalibre et", QDialogButtonBox.AcceptRole)
         bb.addButton("Kalibrasyonsuz (sadece tespit + takip)", QDialogButtonBox.RejectRole)
         bb.accepted.connect(self._accept)
         bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
+        row = QHBoxLayout()
+        row.addWidget(self.btn_suggest)
+        row.addStretch(1)
+        row.addWidget(bb)
+        lay.addLayout(row)
+
+    def apply_suggestion(self):
+        """Önerilen 4 noktayı resme yerleştirir, genişlik ve uzunluğu doldurur."""
+        s = self.suggestion
+        if s is None:
+            return
+        self.img.points = [(float(x), float(y)) for x, y in s.image_points]
+        self.img._redraw()
+        self.w.setValue(float(s.world_points[:, 0].max()))
+        self.l.setValue(float(s.world_points[:, 1].max()))
 
     def _accept(self):
         if len(self.img.points) != 4:
@@ -499,19 +524,11 @@ class MainWindow(QMainWindow):
             self.fps = file_fps
             self.roi = (0, frame.shape[0])
             self.cal = calib
+            # Önerilen kalibrasyon: önce videonun yanındaki <ad>_kalibrasyon.yaml, yoksa son kaydedilen.
             saved = [f for f in (p.with_name(p.stem + "_kalibrasyon.yaml"),
                                  ROOT / self.cfg["output"]["dir"] / p.stem / "kalibrasyon.yaml") if f.exists()]
-            if self.cal is None and ask and saved:
-                info = Calibration.load(saved[0]).info
-                ans = QMessageBox.question(
-                    self, "Kayıtlı kalibrasyon",
-                    f"Bu video için kayıtlı bir kalibrasyon var:\n{saved[0].name}\n"
-                    f"({info.get('aciklama', info.get('yontem', '4 nokta'))})\n\nKullanılsın mı? "
-                    "(Hayır: 4 noktayı yeniden seçersiniz)")
-                if ans == QMessageBox.Yes:
-                    self.cal = Calibration.load(saved[0])
             if self.cal is None and ask:
-                dlg = CalibrationDialog(frame, self)
+                dlg = CalibrationDialog(frame, self, Calibration.load(saved[0]) if saved else None)
                 if dlg.exec() == QDialog.Accepted:
                     self.cal = dlg.result_calibration()
                     out = ROOT / self.cfg["output"]["dir"] / p.stem
