@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 from PySide6.QtCore import QObject, QPointF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QLayout,
                                QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QListWidget, QMainWindow,
                                QMessageBox, QProgressBar, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
@@ -229,10 +229,10 @@ class ClickImage(QLabel):
     """İlk kareyi gösterir; tıklanan 4 noktayı sırayla işaretler."""
     NAMES = ["1 uzak-sol", "2 uzak-sağ", "3 yakın-sağ", "4 yakın-sol"]
 
-    def __init__(self, frame: np.ndarray, max_w=1100):
+    def __init__(self, frame: np.ndarray, max_w=1100, max_h=620):
         super().__init__()
         self.frame = frame
-        self.scale = min(1.0, max_w / frame.shape[1])
+        self.scale = min(1.0, max_w / frame.shape[1], max_h / frame.shape[0])
         self.base = QPixmap.fromImage(to_qimage(cv2.resize(frame, None, fx=self.scale, fy=self.scale)))
         self.points: list[tuple[float, float]] = []
         self.setFixedSize(self.base.size())
@@ -269,13 +269,16 @@ class CalibrationDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Kalibrasyon: 4 nokta seçin")
         lay = QVBoxLayout(self)
+        lay.setSizeConstraint(QLayout.SetMinimumSize)  # pencere içeriğe göre büyüsün, öğeler üst üste binmesin
         info = QLabel("Yol üzerinde gerçek ölçülerini bildiğiniz bir dikdörtgenin 4 köşesine sırayla tıklayın:\n"
                       "1 uzak-sol → 2 uzak-sağ → 3 yakın-sağ → 4 yakın-sol.  Sağ tık: son noktayı sil.\n"
-                      "Örnek: iki şerit çizgisi arası (genişlik) ve yol boyunca iki kesikli çizgi başı arası (uzunluk). "
+                      "Örnek: iki şerit çizgisi arası (genişlik), yol boyunca iki kesikli çizgi başı arası (uzunluk).\n"
                       "Ölçüler yaklaşıksa hızlar da yaklaşık olur.")
-        info.setWordWrap(True)
+        info.setWordWrap(False)
         lay.addWidget(info)
-        self.img = ClickImage(frame)
+        # görüntüyü ekrana sığdır: alttaki ölçü kutuları ve butonlar için ~300 px bırak
+        scr = QApplication.primaryScreen().availableGeometry()
+        self.img = ClickImage(frame, max_w=scr.width() - 120, max_h=scr.height() - 320)
         lay.addWidget(self.img, alignment=Qt.AlignCenter)
         form = QFormLayout()
         self.w = QDoubleSpinBox(decimals=2, minimum=0.1, maximum=200, value=3.5, suffix=" m")
@@ -496,6 +499,17 @@ class MainWindow(QMainWindow):
             self.fps = file_fps
             self.roi = (0, frame.shape[0])
             self.cal = calib
+            saved = [f for f in (p.with_name(p.stem + "_kalibrasyon.yaml"),
+                                 ROOT / self.cfg["output"]["dir"] / p.stem / "kalibrasyon.yaml") if f.exists()]
+            if self.cal is None and ask and saved:
+                info = Calibration.load(saved[0]).info
+                ans = QMessageBox.question(
+                    self, "Kayıtlı kalibrasyon",
+                    f"Bu video için kayıtlı bir kalibrasyon var:\n{saved[0].name}\n"
+                    f"({info.get('aciklama', info.get('yontem', '4 nokta'))})\n\nKullanılsın mı? "
+                    "(Hayır: 4 noktayı yeniden seçersiniz)")
+                if ans == QMessageBox.Yes:
+                    self.cal = Calibration.load(saved[0])
             if self.cal is None and ask:
                 dlg = CalibrationDialog(frame, self)
                 if dlg.exec() == QDialog.Accepted:
