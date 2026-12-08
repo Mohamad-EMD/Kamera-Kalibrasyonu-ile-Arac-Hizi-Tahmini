@@ -1,0 +1,45 @@
+# UTFPR veri seti (Set01..Set05). Hangi videonun kullanılacağı --set ile verilir: --set Set02
+# Ayarlar (kalibrasyon ölçeği, hız parametreleri) SADECE Set01 üzerinde belirlendi; Set02–05 test içindir.
+video:
+  path: C:/veri/UTFPR/{set}_video01.h264
+  fps: 30.15            # ham h264 dosyası FPS'i yanlış bildiriyor (25); gerçek değer 30,15
+  gt_xml: C:/veri/UTFPR/{set}_video01.xml
+
+detector:
+  weights: yolo11s.pt
+  imgsz: 960
+  conf: 0.1
+  iou: 0.7
+  half: true
+  road_polygon: null
+  edge_margin: 5        # alt kenara 5 pikselden yakın (kadraja yeni giren) kutular atılır
+  agnostic_nms: true    # aynı araca farklı sınıflardan iki kutu düşmesini engeller
+
+tracker:
+  track_high_thresh: 0.25
+  track_low_thresh: 0.1
+  new_track_thresh: 0.25
+  track_buffer_s: 0.5   # saniye; kare sayısına FPS ile çevrilir
+  match_thresh: 0.8
+
+calibration:
+  file: configs/kalibrasyon_utfpr.yaml   # scripts/calibrate_utfpr.py üretir
+  # Şerit çizgileri için yaklaşık başlangıç noktaları [[x, y], [x, y]] (otomatik olarak inceltilir)
+  left_line_guess: [[575, 330], [522, 1060]]
+  right_line_guess: [[1071, 330], [1350, 1060]]
+  stop_line_guess_y: [330, 290]   # durma çizgisinin sol ve sağ uçtaki yaklaşık y değeri
+  rect_rows: [330, 1060]          # dikdörtgenin uzak ve yakın kenarı (durma çizgisine paralel satırlar)
+  plate_width_m: 0.40             # Brezilya plakası genişliği (şerit genişliğini ölçmek için)
+
+speed:
+  method: kalman_pencere          # ham | pencere | kalman | kalman_pencere
+  window_frames: 5                # N; Hafta 7'deki 25 kare bu sahnede araçlar çok kısa göründüğü için kısaltıldı
+  kalman_q: 50.0                  # süreç gürültüsü (m^2/s^3)
+  kalman_r: 0.05                  # ölçüm gürültüsü (m)
+  roi_y_px: [250, 950]            # ölçüm bölgesi: kutunun alt kenarının görüntüdeki y aralığı
+  roi_max_s: 2.0                  # ROI'ye girdikten sonraki ilk 2 s ölçülür (ışıkta bekleyen araçlar için; Set01'de seçildi)
+  min_samples: 5                  # ROI içinde en az bu kadar örnek yoksa hız "geçersiz"
+  limit_kmh: 60                   # bu yolun hız sınırı
+
+output:
+  dir: outputs

@@ -22,19 +22,27 @@ Bu proje, sabit açılı bir kameradan elde edilen trafik video kayıtları üze
 
 ## Yöntem (Pipeline)
 
-1. **Araç Tespiti:** YOLO derin öğrenme modeli
-2. **Çoklu Nesne Takibi:** ByteTrack
-3. **Kamera Kalibrasyonu ve Homografi:** OpenCV ile 3×3 homografi matrisi (H), araçların alt-orta temas noktalarının gerçek dünya koordinatlarına (X, Y metre) dönüştürülmesi
-4. **Hız Kestirimi ve Filtreleme:**
-   - `Δt = Δframe / FPS`
-   - `v = (Δd / Δt) × 3.6` (km/sa)
-   - Gürültü giderme için Kalman filtresi / hareketli ortalama
+```
+video ─► [1] okuma ─► [2] YOLO11 tespit ─► [3] ByteTrack takip ─► [4] homografi (piksel → metre)
+      ─► [5] Kalman + pencereli hız ─► [6] video üstüne hız + CSV ─► [7] gerçek hızlarla MAE/RMSE
+```
 
-**Değerlendirme metrikleri:** MAE, RMSE (hız), yakalama oranı ve kimlik değişimi (takip), FPS
+1. **Video okuma** (`video_io.py`): kareler ve zaman damgası `t = kare / FPS`.
+2. **Araç tespiti** (`detector.py`): COCO'da eğitilmiş YOLO11s; sadece taşıt sınıfları, sınıftan bağımsız NMS,
+   kadraja yeni giren (alt kenara değen) kutular atılır.
+3. **Takip** (`tracker.py`): ByteTrack; her araca kalıcı kimlik, 0,5 s'lik kayıp tamponu.
+4. **Kalibrasyon** (`calibration.py`): yoldaki iki şerit çizgisi ve durma çizgisine paralel iki satır bir
+   dikdörtgen oluşturur → 3×3 homografi `H`. Kutunun alt-orta noktası `H` ile yol düzleminde `(X, Y)` metreye çevrilir.
+5. **Hız** (`speed.py`): sabit hız modelli Kalman filtresi `[X, Y, Vx, Vy]` + N karelik pencere
+   `v = ‖P(t) − P(t−N)‖ / (N / FPS) × 3,6`; ölçüm bölgesindeki (ROI) hızların medyanı = aracın hızı.
+6. **Görselleştirme** (`visualize.py`): `ID 12 | 47 km/sa`, hız sınırını aşanlar kırmızı; `araclar.csv`.
+7. **Değerlendirme** (`evaluate.py`): plakanın konumuyla gerçek araç ↔ iz eşleştirmesi; MAE, RMSE.
+
+**Değerlendirme metrikleri:** MAE, RMSE (hız), yakalama oranı (takip), FPS
 
 ## Veri
 
-- **UTFPR araç hızı veri seti** (Luvizon, Nassu, Minetto, IEEE T-ITS 2016): sabit kamera, 1920×1080, 30,15 FPS,
+- **UTFPR araç hızı veri seti** (Luvizon, Nassu, Minetto, IEEE T-ITS 2017): sabit kamera, 1920×1080, 30,15 FPS,
   her araç için endüktif döngüyle ölçülmüş gerçek hız. Örnek paket (Set01–Set05, ~7 GB) herkese açık Google Drive'da.
 - **Demo videosu** (gerçek hız yok, sadece görsel): Roboflow `vehicles.mp4`.
 - Veriler depoya konmaz, varsayılan konum `C:\veri\` (config dosyalarından değiştirilebilir).
@@ -46,24 +54,56 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu124
 pip install -r requirements.txt
-python scripts/download_data.py --sets 1 --demo
+python scripts/download_data.py --sets 1 2 3 4 5 --demo
 ```
 
 ## Kullanım
 
 ```powershell
-# Tespit + takip: outputs/<video>/izler.csv ve takip.mp4
-python scripts/track_video.py --config configs/utfpr_set01.yaml --save-video
+# 1) Uçtan uca: video -> takip -> hız -> araclar.csv (+ gerçek hızlarla MAE/RMSE, + hız gösterimli video)
+python scripts/run_pipeline.py --config configs/utfpr.yaml --set Set02 --save-video --video-seconds 60
 
-# Takip istatistikleri (yer gerçeğiyle kaba karşılaştırma)
-python scripts/track_stats.py outputs/Set01_video01/izler.csv --gt C:/veri/UTFPR/Set01_video01.xml
+# 2) Sadece tespit + takip (izler.csv, takip.mp4)
+python scripts/track_video.py --config configs/utfpr.yaml --set Set01 --save-video
 
-# İşleme hızı ölçümü (YOLO11n/s, 640/960)
-python scripts/benchmark_fps.py --config configs/utfpr_set01.yaml --frames 600
+# 3) Kalibrasyon (sadece ayar seti Set01 ile) -> configs/kalibrasyon_utfpr.yaml, outputs/kalibrasyon/
+python scripts/calibrate_utfpr.py --config configs/utfpr.yaml --set Set01
 
-# Testler
+# 4) Başka bir kamera için 4 nokta tıklayarak kalibrasyon
+python scripts/calibrate_points.py --video <video> --out configs/kalibrasyon_yeni.yaml
+
+# 5) Tüm deneyler, tablolar ve grafikler -> outputs/deneyler/
+python scripts/experiments.py --config configs/utfpr.yaml
+
+# İşleme hızı ölçümü ve testler
+python scripts/benchmark_fps.py --config configs/utfpr.yaml --set Set01 --frames 600
 python -m pytest -q tests
 ```
+
+Çıktılar (`outputs/<video>/`): `izler.csv` (kare başına kutular), `araclar.csv` (araç başına hız, ihlal),
+`anlik_hizlar.csv`, `degerlendirme.csv` (gerçek hızla karşılaştırma), `ozet.json`, `hiz.mp4`.
+
+## Sonuçlar
+
+Ayar seti **Set01** (kalibrasyon ölçeği ve hız parametreleri burada seçildi); **Set02–05** hiç kullanılmadan test edildi.
+Gerçek hız: endüktif döngü hız ölçer (UTFPR). Donanım: RTX 4050 Laptop GPU.
+
+| Set | Gerçek hızı bilinen araç | Hızı ölçülen | MAE (km/sa) | RMSE (km/sa) | \|hata\| ≤ 5 km/sa |
+|---|---|---|---|---|---|
+| Set01 (ayar) | 111 | 111 | 1,54 | 2,21 | %96 |
+| Set02 | 198 | 194 | 1,77 | 2,88 | %93 |
+| Set03 | 418 | 404 | 1,63 | 2,76 | %96 |
+| Set04 | 317 | 306 | 1,82 | 3,31 | %95 |
+| Set05 | 795 | 781 | 1,81 | 3,12 | %96 |
+| **Test toplamı (Set02–05)** | **1728** | **1685** | **1,77** | **3,05** | **%95** |
+
+- Hedef MAE ≤ 5 km/sa (KG-1) karşılandı. 30 km/sa üstündeki araçlarda MAE 1,2–1,3 km/sa.
+- Hatanın çoğu trafik ışığında duran/kalkan yavaş araçlardan (< 30 km/sa, MAE 4,5 km/sa).
+- İşleme hızı (video çözme + tespit + takip, tüm videolarda): 29,7–32,2 FPS (KG-3: ≥ 20 FPS). Hız hesabı bunun yanında ihmal edilebilir sürer.
+- Kalibrasyon doğrulaması: kalibrasyonda kullanılmayan üçüncü şerit çizgisi kuş bakışında 0,58° içinde paralel,
+  şerit genişliği 2,72 ± 0,02 m.
+
+Ayrıntılı deney tabloları: `python scripts/experiments.py --config configs/utfpr.yaml` → `outputs/deneyler/`.
 
 ## Proje Durumu
 
@@ -72,10 +112,10 @@ python -m pytest -q tests
 | 1. Video okuma (`video_io.py`) | ✅ |
 | 2. Araç tespiti, YOLO11 (`detector.py`) | ✅ |
 | 3. Araç takibi, ByteTrack (`tracker.py`) | ✅ |
-| 4. Kalibrasyon / homografi (`calibration.py`) | ⏳ Hafta 9 |
-| 5. Hız kestirimi + Kalman (`speed.py`) | ⏳ Hafta 10 |
-| 6. Görselleştirme + CSV (`visualize.py`) | 🟡 takip görüntüsü hazır, hız Hafta 10 |
-| 7. Değerlendirme MAE/RMSE (`evaluate.py`) | ⏳ Hafta 10 |
+| 4. Kalibrasyon / homografi (`calibration.py`) | ✅ |
+| 5. Hız kestirimi + Kalman (`speed.py`) | ✅ |
+| 6. Görselleştirme + CSV (`visualize.py`) | ✅ |
+| 7. Değerlendirme MAE/RMSE (`evaluate.py`) | ✅ |
 
 ## Takım Üyeleri ve Görevler
 

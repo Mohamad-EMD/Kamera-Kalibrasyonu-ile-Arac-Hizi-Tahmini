@@ -7,7 +7,7 @@ Her model / giriş boyutu için aynı kareler üzerinde ölçülür:
 İlk birkaç kare GPU ısınması için ölçüme katılmaz. Sonuç tablo olarak yazdırılır ve CSV'ye kaydedilir.
 
 Örnek:
-    python scripts/benchmark_fps.py --config configs/utfpr_set01.yaml --frames 600
+    python scripts/benchmark_fps.py --config configs/utfpr.yaml --set Set01 --frames 600
 """
 
 from __future__ import annotations
@@ -59,11 +59,12 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True)
+    ap.add_argument("--set", default=None, help="UTFPR seti, ör. Set02 (config içindeki {set} doldurulur)")
     ap.add_argument("--frames", type=int, default=600)
     ap.add_argument("--models", nargs="+", default=["yolo11n.pt", "yolo11s.pt"])
     ap.add_argument("--sizes", nargs="+", type=int, default=[640, 960])
     args = ap.parse_args()
-    cfg = load_config(args.config)
+    cfg = load_config(args.config, args.set)
 
     gpu = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
     print(f"Donanım: {gpu} | video: {Path(cfg['video']['path']).name} | {args.frames} kare")
