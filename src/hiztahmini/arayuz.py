@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QDoubleS
                                QMessageBox, QProgressBar, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
 
-from .calibration import Calibration, birds_eye, homography_from_points, rectangle_world, to_world
+from .calibration import Calibration, homography_from_points, rectangle_world, to_world
 from .config import ROOT, load_config, repo_path
 from .detector import VEHICLE_CLASSES
 from .evaluate import error_stats
@@ -102,16 +102,16 @@ class LiveTrack:
 
 # ======================================================================== işçi iş parçacığı
 class Worker(QObject):
-    frame_ready = Signal(QImage, QImage, dict)
+    frame_ready = Signal(QImage, dict)
     vehicle_done = Signal(int, str, float, bool)
     finished = Signal(dict)
     failed = Signal(str)
 
     def __init__(self, video: str, cfg: dict, H: np.ndarray | None, gt_xml: str | None, fps: float,
-                 roi: tuple[int, int], bev_ranges: tuple, display_width: int = 1280):
+                 roi: tuple[int, int], display_width: int = 1280):
         super().__init__()
         self.video, self.cfg, self.H, self.gt_xml, self.fps = video, cfg, H, gt_xml, fps
-        self.roi, self.bev_ranges, self.display_width = roi, bev_ranges, display_width
+        self.roi, self.display_width = roi, display_width
         self._stop = False
 
     def stop(self):
@@ -184,7 +184,6 @@ class Worker(QObject):
             # çizim
             small = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
             disp = drawer.draw(small, boxes, f"t = {t:5.1f} s   kare {idx + 1}/{total or '?'}")
-            bev = self._bev(frame, world, tr.ids) if self.H is not None else np.full((10, 10, 3), 40, np.uint8)
             t6 = time.perf_counter()
             for k, (a, b) in zip(times, ((t0, t1), (t1, t2), (t2, t3), (t3, t4), (t4, t5), (t5, t6))):
                 times[k].append((b - a) * 1000)
@@ -193,22 +192,10 @@ class Worker(QObject):
                          tespit=len(d), aktif=len(tr), toplam_id=len(ids_seen),
                          olculen=sum(1 for v in live.values() if v.final), ihlal=violations,
                          ornek=example, ms={k: float(np.mean(v)) for k, v in times.items()})
-            self.frame_ready.emit(to_qimage(disp), to_qimage(bev), stats)
+            self.frame_ready.emit(to_qimage(disp), stats)
         reader.close()
         elapsed = time.perf_counter() - t_start
         self.finished.emit(self._finish(rows, idx + 1, elapsed))
-
-    def _bev(self, frame, world, ids):
-        (x0, x1), (y0, y1), ppm = self.bev_ranges
-        img = birds_eye(frame, self.H, (x0, x1), (y0, y1), ppm)
-        if world is not None:
-            for (X, Y), tid in zip(world, ids):
-                u, v = int((X - x0) * ppm), int((y1 - Y) * ppm)
-                if 0 <= u < img.shape[1] and 0 <= v < img.shape[0]:
-                    cv2.circle(img, (u, v), 7, (0, 200, 0), -1)
-                    cv2.circle(img, (u, v), 7, (255, 255, 255), 1)
-                    cv2.putText(img, str(int(tid)), (u + 8, v + 4), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1)
-        return img
 
     def _finish(self, rows, n_frames, elapsed) -> dict:
         cols = ["kare", "t", "id", "sinif", "guven", "x1", "y1", "x2", "y2"]
@@ -352,7 +339,6 @@ class MainWindow(QMainWindow):
         self.gt_xml = None
         self.fps = None
         self.roi = tuple(self.cfg["speed"]["roi_y_px"])
-        self.bev_ranges = None
         self.thread = None
         self.worker = None
         self.last_result = None
@@ -404,7 +390,7 @@ class MainWindow(QMainWindow):
         left = QVBoxLayout()
         self.video_label = QLabel("Video seçip ▶ Başlat'a basın")
         self.video_label.setAlignment(Qt.AlignCenter)
-        self.video_label.setMinimumSize(1100, 620)
+        self.video_label.setMinimumSize(800, 450)
         self.video_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.video_label.setStyleSheet(f"background:{INK}; color:{PAPER}; border-radius:8px; font-size:16px")
         left.addWidget(self.video_label, 1)
@@ -413,7 +399,10 @@ class MainWindow(QMainWindow):
         left.addWidget(self.lbl_fps)
         h.addLayout(left, 3)
 
-        right = QVBoxLayout()
+        panel = QWidget()
+        panel.setMinimumWidth(430)
+        right = QVBoxLayout(panel)
+        right.setContentsMargins(0, 0, 0, 0)
         cap = QLabel("<b>Modüller (canlı)</b>")
         right.addWidget(cap)
         self.cards = []
@@ -421,19 +410,11 @@ class MainWindow(QMainWindow):
             c = ModuleCard(num, title, sub)
             self.cards.append(c)
             right.addWidget(c)
-        bev_row = QHBoxLayout()
-        self.bev_label = QLabel("Kuş bakışı\n(kalibrasyon)")
-        self.bev_label.setAlignment(Qt.AlignCenter)
-        self.bev_label.setFixedSize(220, 270)
-        self.bev_label.setStyleSheet(f"background:{INK}; color:{PAPER}; border-radius:6px")
-        bev_row.addWidget(self.bev_label)
-        lv = QVBoxLayout()
-        lv.addWidget(QLabel("<b>Hızı ölçülen araçlar</b>"))
+        right.addWidget(QLabel("<b>Hızı ölçülen araçlar</b>"))
         self.log = QListWidget()
-        lv.addWidget(self.log)
-        bev_row.addLayout(lv, 1)
-        right.addLayout(bev_row, 1)
-        h.addLayout(right, 2)
+        self.log.setStyleSheet("font-family: Consolas; font-size: 13px")
+        right.addWidget(self.log, 1)
+        h.addWidget(panel, 2)
         return w
 
     def _results_tab(self):
@@ -510,7 +491,6 @@ class MainWindow(QMainWindow):
             self.cal = Calibration.load(repo_path(self.cfg["calibration"]["file"]))
             self.fps = self.cfg["video"]["fps"]
             self.roi = tuple(self.cfg["speed"]["roi_y_px"])
-            self.bev_ranges = ((-4.5, 7.5), (-1.0, 14.0), 18)
             mode = "UTFPR kamerası: hazır kalibrasyon" + (" + gerçek hızlar" if self.gt_xml else " (gerçek hız yok)")
         else:
             self.fps = file_fps
@@ -529,13 +509,6 @@ class MainWindow(QMainWindow):
                 ys = self.cal.image_points[:, 1]
                 top, h = ys.min(), ys.max() - ys.min()
                 self.roi = (int(max(0, top - 0.25 * h)), int(frame.shape[0]))
-                wm, lm = self.cal.world_points[:, 0].max(), self.cal.world_points[:, 1].max()
-                yr = (-0.15 * lm, 1.3 * lm)
-                ppm = 270 / (yr[1] - yr[0])
-                span = max(1.6 * wm, 220 / ppm)
-                ppm = min(ppm, 220 / span)
-                xr = (wm / 2 - span / 2, wm / 2 + span / 2)
-                self.bev_ranges = (xr, yr, ppm)
                 mode = "Başka video: 4 nokta kalibrasyonu (gerçek hız yok)"
             else:
                 mode = "Başka video: kalibrasyon yok, sadece tespit + takip"
@@ -576,7 +549,7 @@ class MainWindow(QMainWindow):
             c.set_state("run" if i < 6 else "wait", "Başlıyor…" if i < 6 else "Video bitince çalışacak")
         self.thread = QThread()
         self.worker = Worker(self.video, self.cfg, None if self.cal is None else self.cal.H, self.gt_xml,
-                             self.fps, self.roi, self.bev_ranges)
+                             self.fps, self.roi)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.frame_ready.connect(self.on_frame)
@@ -593,12 +566,9 @@ class MainWindow(QMainWindow):
             self.worker.stop()
             self.btn_stop.setEnabled(False)
 
-    def on_frame(self, img: QImage, bev: QImage, s: dict):
+    def on_frame(self, img: QImage, s: dict):
         self.video_label.setPixmap(QPixmap.fromImage(img).scaled(self.video_label.size(), Qt.KeepAspectRatio,
                                                                  Qt.SmoothTransformation))
-        if self.cal is not None:
-            self.bev_label.setPixmap(QPixmap.fromImage(bev).scaled(self.bev_label.size(), Qt.KeepAspectRatio,
-                                                                   Qt.SmoothTransformation))
         if s["toplam"]:
             self.progress.setMaximum(s["toplam"])
             self.progress.setValue(s["kare"])
@@ -763,7 +733,10 @@ def main(argv=None):
     app = QApplication.instance() or QApplication(sys.argv)
     app.setStyleSheet(STYLE)
     win = MainWindow()
-    win.show()
+    win.showMaximized()
+    if args.screens:  # ekransız testte ekran küçük; gerçekçi bir pencere boyutu
+        win.showNormal()
+        win.resize(1536, 860)
     if args.video:
         cal = None
         if args.calib:

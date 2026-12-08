@@ -64,7 +64,7 @@ python scripts/arayuz.py
 ```
 
 1. **📂 Video seç** → **▶ Başlat**. Canlı sekmede video üzerinde kutular, kimlikler ve hızlar; sağda 7 modülün
-   anlık durumu ve süresi, kuş bakışı harita ve hızı ölçülen araçlar listesi görünür.
+   anlık durumu (kare başına süreleriyle) ve hızı ölçülen araçlar listesi görünür.
 2. Video bitince **Sonuçlar** sekmesinde araç başına hız tablosu (sınırı aşanlar kırmızı); videonun yanında aynı adlı
    `.xml` gerçek hız etiketi varsa **Gerçek ile karşılaştırma** sekmesinde MAE/RMSE, araç araç tablo ve grafik.
 3. UTFPR kamerası için hazır kalibrasyon kullanılır. Başka bir videoda ilk karede yol üzerindeki bir dikdörtgenin
