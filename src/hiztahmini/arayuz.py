@@ -1,10 +1,13 @@
 """Masaüstü arayüzü (PySide6): video seç → canlı çalıştır → sonuçlar → gerçek hızlarla karşılaştır.
 
 Akış:
-  * UTFPR videosu (yanında aynı adlı .xml varsa ya da adı SetXX ile başlıyorsa): hazır kalibrasyon
-    (configs/kalibrasyon_utfpr.yaml) ve 30,15 FPS kullanılır; XML varsa sonunda gerçek hızlarla karşılaştırılır.
-  * Başka bir video: ilk karede 4 noktaya tıklanarak kalibrasyon yapılır (ya da kalibrasyonsuz,
-    sadece tespit + takip). Gerçek hız olmadığı için karşılaştırma sekmesi boş kalır.
+  * Her videoda kalibrasyon penceresi açılır: ilk karede 4 noktaya tıklanır ya da "Önerilen noktaları seç"
+    butonuyla kayıtlı noktalar ve ölçüler doldurulur (ya da kalibrasyonsuz, sadece tespit + takip).
+  * UTFPR videosu (yanında aynı adlı .xml varsa ya da adı SetXX ile başlıyorsa): önerilen noktalar Set01'den
+    hesaplanan kalibrasyondur (configs/kalibrasyon_utfpr.yaml); 30,15 FPS ve sabit ölçüm bölgesi kullanılır;
+    XML varsa sonunda gerçek hızlarla karşılaştırılır.
+  * Başka bir video: önerilen noktalar videonun yanındaki <ad>_kalibrasyon.yaml'dan gelir (varsa).
+    Gerçek hız olmadığı için karşılaştırma sekmesi boş kalır.
 
 Canlı ekrandaki hızlar yaklaşık (ham konum, 5 karelik pencere) değerlerdir; video bitince resmi hesap
 (Kalman + pencere + ROI medyanı, pipeline.compute_speeds) yapılır ve sonuç/karşılaştırma sekmeleri onu gösterir.
@@ -326,6 +329,13 @@ class CalibrationDialog(QDialog):
 
     def result_calibration(self) -> Calibration:
         img = np.array(self.img.points)
+        s = self.suggestion
+        # Önerilen noktalar ve ölçüler değiştirilmediyse önerilen kalibrasyonun kendisi kullanılır
+        # (kutular ölçüleri 2 basamağa yuvarladığı için yeniden hesaplamak sonucu çok az değiştirirdi).
+        if (s is not None and len(img) == 4 and np.allclose(img, s.image_points, atol=0.5)
+                and abs(self.w.value() - s.world_points[:, 0].max()) < 0.006
+                and abs(self.l.value() - s.world_points[:, 1].max()) < 0.006):
+            return s
         world = rectangle_world(self.w.value(), self.l.value())
         return Calibration(homography_from_points(img, world), img, world,
                            dict(yontem="4 nokta tıklama (arayüz)", genislik_m=self.w.value(), uzunluk_m=self.l.value()))
@@ -516,10 +526,24 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Hata", "Video okunamadı.")
             return
         if is_utfpr:
-            self.cal = Calibration.load(repo_path(self.cfg["calibration"]["file"]))
+            # UTFPR kamerası: önerilen noktalar Set01'den hesaplanan kalibrasyondur (configs/kalibrasyon_utfpr.yaml).
+            utfpr_cal = Calibration.load(repo_path(self.cfg["calibration"]["file"]))
             self.fps = self.cfg["video"]["fps"]
             self.roi = tuple(self.cfg["speed"]["roi_y_px"])
-            mode = "UTFPR kamerası: hazır kalibrasyon" + (" + gerçek hızlar" if self.gt_xml else " (gerçek hız yok)")
+            self.cal = calib
+            if self.cal is None and not ask:
+                self.cal = utfpr_cal
+            elif self.cal is None:
+                dlg = CalibrationDialog(frame, self, utfpr_cal)
+                if dlg.exec() == QDialog.Accepted:
+                    self.cal = dlg.result_calibration()
+            gt = " + gerçek hızlar" if self.gt_xml else " (gerçek hız yok)"
+            if self.cal is None:
+                mode = "UTFPR kamerası: kalibrasyon yok, sadece tespit + takip"
+            elif self.cal is utfpr_cal:
+                mode = "UTFPR kamerası: önerilen kalibrasyon" + gt
+            else:
+                mode = "UTFPR kamerası: elle seçilen 4 nokta" + gt
         else:
             self.fps = file_fps
             self.roi = (0, frame.shape[0])

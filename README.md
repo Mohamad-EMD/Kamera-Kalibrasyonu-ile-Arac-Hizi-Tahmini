@@ -67,9 +67,10 @@ python scripts/arayuz.py
    anlık durumu (kare başına süreleriyle) ve hızı ölçülen araçlar listesi görünür.
 2. Video bitince **Sonuçlar** sekmesinde araç başına hız tablosu (sınırı aşanlar kırmızı); videonun yanında aynı adlı
    `.xml` gerçek hız etiketi varsa **Gerçek ile karşılaştırma** sekmesinde MAE/RMSE, araç araç tablo ve grafik.
-3. UTFPR kamerası için hazır kalibrasyon kullanılır. Başka bir videoda ilk karede yol üzerindeki bir dikdörtgenin
-   4 köşesine tıklanıp gerçek ölçüleri girilir (ya da kalibrasyonsuz, sadece tespit + takip). Videonun yanında
-   `<video adı>_kalibrasyon.yaml` varsa **★ Önerilen noktaları seç** butonu noktaları ve ölçüleri otomatik doldurur.
+3. Video seçilince kalibrasyon penceresi açılır: ilk karede yol üzerindeki bir dikdörtgenin 4 köşesine tıklanıp
+   gerçek ölçüleri girilir (ya da kalibrasyonsuz, sadece tespit + takip). **★ Önerilen noktaları seç** butonu
+   kayıtlı noktaları ve ölçüleri otomatik doldurur: UTFPR videolarında `configs/kalibrasyon_utfpr.yaml`
+   (2,82 m × 7,17 m), başka videolarda yanındaki `<video adı>_kalibrasyon.yaml`.
 
 Demo için kısa parçalar (gerçek hız etiketleriyle): `python scripts/make_clips.py --out <klasör> --clip Set02:285 --seconds 60`
 (çıktı: `Set02_285s.mp4` + `Set02_285s.xml`). Herhangi bir video komut satırından da çalıştırılabilir:
