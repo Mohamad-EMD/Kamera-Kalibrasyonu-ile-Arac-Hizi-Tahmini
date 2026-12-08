@@ -71,10 +71,16 @@ def main() -> None:
     ap.add_argument("--save-video", action="store_true")
     ap.add_argument("--video-start", type=float, default=0.0, help="hız videosunun başlangıcı (s)")
     ap.add_argument("--video-seconds", type=float, default=None, help="hız videosunun uzunluğu (s)")
+    ap.add_argument("--video", default=None, help="config'teki video yerine bu dosya (ör. demo parçası)")
+    ap.add_argument("--gt", default=None, help="gerçek hız XML'i (verilmezse videonun yanındaki aynı adlı .xml)")
     args = ap.parse_args()
 
     cfg = load_config(args.config, args.set)
     v, s = cfg["video"], cfg["speed"]
+    if args.video:
+        v["path"] = args.video
+        xml = Path(args.gt) if args.gt else Path(args.video).with_suffix(".xml")
+        v["gt_xml"] = str(xml) if xml.exists() else None
     out = ROOT / cfg["output"]["dir"] / Path(v["path"]).stem
     out.mkdir(parents=True, exist_ok=True)
 

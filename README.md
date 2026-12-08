@@ -57,6 +57,23 @@ pip install -r requirements.txt
 python scripts/download_data.py --sets 1 2 3 4 5 --demo
 ```
 
+## Arayüz (demo)
+
+```powershell
+python scripts/arayuz.py
+```
+
+1. **📂 Video seç** → **▶ Başlat**. Canlı sekmede video üzerinde kutular, kimlikler ve hızlar; sağda 7 modülün
+   anlık durumu ve süresi, kuş bakışı harita ve hızı ölçülen araçlar listesi görünür.
+2. Video bitince **Sonuçlar** sekmesinde araç başına hız tablosu (sınırı aşanlar kırmızı); videonun yanında aynı adlı
+   `.xml` gerçek hız etiketi varsa **Gerçek ile karşılaştırma** sekmesinde MAE/RMSE, araç araç tablo ve grafik.
+3. UTFPR kamerası için hazır kalibrasyon kullanılır. Başka bir videoda ilk karede yol üzerindeki bir dikdörtgenin
+   4 köşesine tıklanıp gerçek ölçüleri girilir (ya da kalibrasyonsuz, sadece tespit + takip).
+
+Demo için kısa parçalar (gerçek hız etiketleriyle): `python scripts/make_clips.py --out <klasör> --clip Set02:285 --seconds 60`
+(çıktı: `Set02_285s.mp4` + `Set02_285s.xml`). Herhangi bir video komut satırından da çalıştırılabilir:
+`python scripts/run_pipeline.py --config configs/utfpr.yaml --video <video.mp4>`.
+
 ## Kullanım
 
 ```powershell
@@ -116,6 +133,7 @@ Ayrıntılı deney tabloları: `python scripts/experiments.py --config configs/u
 | 5. Hız kestirimi + Kalman (`speed.py`) | ✅ |
 | 6. Görselleştirme + CSV (`visualize.py`) | ✅ |
 | 7. Değerlendirme MAE/RMSE (`evaluate.py`) | ✅ |
+| Arayüz: canlı demo + karşılaştırma (`arayuz.py`) | ✅ |
 
 ## Takım Üyeleri ve Görevler
 

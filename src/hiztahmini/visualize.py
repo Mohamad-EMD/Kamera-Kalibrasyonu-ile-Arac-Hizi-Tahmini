@@ -58,9 +58,10 @@ class SpeedDrawer:
     """Hız çıktısı: her araçta 'ID 12 | 47 km/sa'. Sınırı aşan kırmızı, ölçülen araçlar yeşil,
     henüz ölçülmeyen (ROI'ye girmemiş) araçlar gri çizilir."""
 
-    def __init__(self, limit_kmh: float, roi_y: tuple[int, int] | None = None):
+    def __init__(self, limit_kmh: float, roi_y: tuple[int, int] | None = None, font_scale: float = 0.9):
         self.limit = limit_kmh
         self.roi_y = roi_y
+        self.fs = font_scale
 
     def draw(self, frame: np.ndarray, boxes: list[tuple], header: str = "") -> np.ndarray:
         """boxes: (x1, y1, x2, y2, track_id, hiz_kmh | None, kesin_mi) listesi."""
@@ -79,10 +80,10 @@ class SpeedDrawer:
                 col = (0, 0, 255) if spd > self.limit else (0, 200, 0)
                 text = f"ID {tid} | {spd:.0f} km/sa" + ("" if final else "*")
             cv2.rectangle(img, (x1, y1), (x2, y2), col, 3)
-            (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.9, 2)
+            (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, self.fs, 2)
             ty = max(y1, th + 10)
             cv2.rectangle(img, (x1, ty - th - 10), (x1 + tw + 8, ty), col, -1)
-            cv2.putText(img, text, (x1 + 4, ty - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2, cv2.LINE_AA)
+            cv2.putText(img, text, (x1 + 4, ty - 6), cv2.FONT_HERSHEY_SIMPLEX, self.fs, (255, 255, 255), 2, cv2.LINE_AA)
         if header:
             (tw, th), _ = cv2.getTextSize(header, cv2.FONT_HERSHEY_SIMPLEX, 1.0, 2)
             cv2.rectangle(img, (10, 10), (24 + tw, 30 + th), (0, 0, 0), -1)
