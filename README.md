@@ -140,6 +140,7 @@ Ayrıntılı deney tabloları: `python scripts/experiments.py --config configs/u
 | 4 – Model Kurulumu ve Kalibrasyon | [Hafta4_Proje raporu.doc](raporlar/Hafta4_Proje%20raporu.doc) |
 | 7 – Takip ve Hız Kestirimi Modülünün Tasarımı | [Hafta7_Proje raporu.doc](raporlar/Hafta7_Proje%20raporu.doc) |
 | 8 – Ortam, Veri, Tespit ve Takip Modülleri | [Hafta8_Proje raporu.doc](raporlar/Hafta8_Proje%20raporu.doc) |
+| 9 – Sistemin Tamamlanması ve Proje Sonuçları (final) | [Hafta9_Proje raporu.doc](raporlar/Hafta9_Proje%20raporu.doc) |
 
 ## Kaynaklar
 
