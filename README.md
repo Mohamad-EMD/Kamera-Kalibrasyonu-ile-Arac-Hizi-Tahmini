@@ -71,6 +71,10 @@ python scripts/arayuz.py
    gerçek ölçüleri girilir (ya da kalibrasyonsuz, sadece tespit + takip). **★ Önerilen noktaları seç** butonu
    kayıtlı noktaları ve ölçüleri otomatik doldurur: UTFPR videolarında `configs/kalibrasyon_utfpr.yaml`
    (2,82 m × 7,17 m), başka videolarda yanındaki `<video adı>_kalibrasyon.yaml`.
+4. **Sergi modu (döngü)** işaretliyse video bitince sonuçlar 10 saniye gösterilir, sonra video baştan başlar.
+5. **🎯 Hızı tahmin et** sekmesi (sergi oyunu): bir araç döngüde oynar, ziyaretçi hızını tahmin eder; sonra gerçek hız
+   (döngü sensörü) ve sistemin tahmini gösterilir, gün boyu skor tutulur (`outputs/sergi_skor.json`). Araçlar, daha önce
+   arayüzde çalıştırılmış demo parçalarının sonuçlarından (`outputs/<video>/degerlendirme.csv`) seçilir.
 
 Demo için kısa parçalar (gerçek hız etiketleriyle): `python scripts/make_clips.py --out <klasör> --clip Set02:285 --seconds 60`
 (çıktı: `Set02_285s.mp4` + `Set02_285s.xml`). Herhangi bir video komut satırından da çalıştırılabilir:
@@ -148,6 +152,7 @@ Ayrıntılı deney tabloları: `python scripts/experiments.py --config configs/u
 ## Proje Dosyaları
 
 - **GitHub:** https://github.com/Mohamad-EMD/Kamera-Kalibrasyonu-ile-Arac-Hizi-Tahmini
+- **Tanıtım sitesi** (video, çalışma adımları, sonuçlar): https://mohamad-emd.github.io/pikselradar/
 - **Google Drive** (videolar, veri setleri ve büyük dosyalar): https://drive.google.com/drive/folders/1B-E84FmoX5287Plz8nCQy2arP01OrQF8
 
 ## Haftalık Raporlar

@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 from PySide6.QtCore import QObject, QPointF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QLayout,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QLayout,
                                QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QListWidget, QMainWindow,
                                QMessageBox, QProgressBar, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
@@ -366,6 +366,236 @@ class ModuleCard(QFrame):
             self.info.setText(text)
 
 
+class GuessGame(QWidget):
+    """Sergi oyunu: bir araç döngüde oynar, ziyaretçi hızını tahmin eder; sonra gerçek hız (döngü sensörü) ve
+    PikselRadar tahmini gösterilir. Veri: demo videoları için daha önce üretilmiş outputs/<video>/degerlendirme.csv
+    (sistemin resmi sonucu) ve izler.csv (aracın kutusu). Skor outputs/sergi_skor.json'da tutulur."""
+
+    def __init__(self, out_dir: Path, fps: float):
+        super().__init__()
+        self.out_dir, self.fps = out_dir, fps
+        self.score_file = out_dir / "sergi_skor.json"
+        self.pool, self.queue, self.cur, self.cap = [], [], None, None
+        self.score = self._load_score()
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._next_frame)
+        self._build()
+
+    # ---------- veri
+    def _load_pool(self):
+        pool = []
+        for xml in sorted(DEMO_DIR.glob("*.xml")):
+            video = xml.with_suffix(".mp4")
+            d = self.out_dir / xml.stem
+            if not (video.exists() and (d / "degerlendirme.csv").exists() and (d / "izler.csv").exists()):
+                continue
+            res = pd.read_csv(d / "degerlendirme.csv").dropna(subset=["tahmin_kmh"])
+            res = res[(res.iz_id >= 0) & res.gercek_kmh.between(15, 90)]
+            tracks = pd.read_csv(d / "izler.csv")
+            for r in res.itertuples():
+                tr = tracks[tracks.id == r.iz_id]
+                if len(tr) < 20:
+                    continue
+                a, b = int(tr.kare.min()), int(tr.kare.max())
+                s, e = max(a, int(r.iframe) - 75), min(b, int(r.iframe) + 25)
+                if e - s < 20:
+                    continue
+                boxes = {int(k.kare): (k.x1, k.y1, k.x2, k.y2) for k in tr.itertuples()}
+                pool.append(dict(video=str(video), start=s, end=e, boxes=boxes, gercek=float(r.gercek_kmh),
+                                 tahmin=float(r.tahmin_kmh), ad=xml.stem))
+        return pool
+
+    def _load_score(self):
+        try:
+            return json.loads(self.score_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return dict(tur=0, ziyaretci=0.0, sistem=0.0, kazanan_sistem=0)
+
+    def _save_score(self):
+        try:
+            self.out_dir.mkdir(parents=True, exist_ok=True)
+            self.score_file.write_text(json.dumps(self.score, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+
+    # ---------- arayüz
+    def _build(self):
+        h = QHBoxLayout(self)
+        self.view = QLabel("“Yeni araç”a basın")
+        self.view.setAlignment(Qt.AlignCenter)
+        self.view.setMinimumSize(800, 450)
+        self.view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.view.setStyleSheet(f"background:{INK}; color:{PAPER}; border-radius:8px; font-size:18px")
+        h.addWidget(self.view, 3)
+
+        panel = QWidget()
+        panel.setMinimumWidth(430)
+        v = QVBoxLayout(panel)
+        title = QLabel("Hızı sen tahmin et!")
+        title.setStyleSheet(f"font-size:30px; font-weight:800; color:{INK}")
+        v.addWidget(title)
+        info = QLabel("Sarı kutudaki aracı izle. Sence kaç km/sa ile gidiyor?\n"
+                      "Tahminini yaz, “Göster”e bas: gerçek hızı (yola gömülü sensör)\n"
+                      "ve PikselRadar'ın tahminini gör. Kim daha yakın?")
+        info.setStyleSheet(f"font-size:15px; color:{MUTED}")
+        v.addWidget(info)
+        row = QHBoxLayout()
+        self.guess = QDoubleSpinBox(decimals=0, minimum=0, maximum=200, value=40, suffix=" km/sa")
+        self.guess.setStyleSheet("font-size:26px; padding:6px")
+        self.guess.setMinimumHeight(56)
+        row.addWidget(self.guess, 1)
+        self.btn_show = QPushButton("Göster")
+        self.btn_show.setMinimumHeight(56)
+        self.btn_show.setStyleSheet(f"font-size:20px; background:{BLUE}")
+        row.addWidget(self.btn_show)
+        v.addLayout(row)
+        self.btn_new = QPushButton("🎲  Yeni araç")
+        self.btn_new.setMinimumHeight(48)
+        self.btn_new.setStyleSheet("font-size:18px")
+        v.addWidget(self.btn_new)
+
+        self.result = QFrame()
+        self.result.setObjectName("metric")
+        g = QGridLayout(self.result)
+        self.r_lbl = {}
+        for i, (key, text) in enumerate((("gercek", "Gerçek hız (sensör)"), ("sistem", "PikselRadar"),
+                                         ("sen", "Senin tahminin"))):
+            name = QLabel(text)
+            name.setStyleSheet("font-size:17px")
+            val = QLabel("–")
+            val.setStyleSheet(f"font-size:30px; font-weight:800; color:{INK}")
+            err = QLabel("")
+            err.setStyleSheet(f"font-size:15px; color:{MUTED}")
+            g.addWidget(name, i, 0)
+            g.addWidget(val, i, 1)
+            g.addWidget(err, i, 2)
+            self.r_lbl[key] = (val, err)
+        self.winner = QLabel("")
+        self.winner.setWordWrap(True)
+        self.winner.setStyleSheet("font-size:20px; font-weight:700")
+        g.addWidget(self.winner, 3, 0, 1, 3)
+        v.addWidget(self.result)
+
+        self.lbl_score = QLabel("")
+        self.lbl_score.setWordWrap(True)
+        self.lbl_score.setStyleSheet("font-size:15px")
+        v.addWidget(self.lbl_score)
+        v.addStretch(1)
+        self.btn_reset = QPushButton("Skoru sıfırla")
+        self.btn_reset.setStyleSheet(f"background:{MUTED}")
+        v.addWidget(self.btn_reset, 0, Qt.AlignRight)
+        h.addWidget(panel, 2)
+
+        self.btn_new.clicked.connect(self.new_round)
+        self.btn_show.clicked.connect(self.reveal)
+        self.btn_reset.clicked.connect(self.reset_score)
+        self.btn_show.setEnabled(False)
+        self._show_score()
+
+    # ---------- oyun
+    def new_round(self):
+        if not self.pool:
+            self.pool = self._load_pool()
+        if not self.pool:
+            self.view.setText("Oyun için önce demo videolarından en az birini (SetXX_…s.mp4)\n"
+                              "arayüzde bir kez çalıştırın; sonuçlar outputs/ klasörüne kaydedilir.")
+            return
+        if not self.queue:
+            self.queue = list(np.random.permutation(len(self.pool)))
+        self.cur = self.pool[self.queue.pop()]
+        if self.cap is not None:
+            self.cap.release()
+        self.cap = cv2.VideoCapture(self.cur["video"])
+        self.cap.set(cv2.CAP_PROP_POS_FRAMES, self.cur["start"])
+        self.frame_no = self.cur["start"]
+        for val, err in self.r_lbl.values():
+            val.setText("–")
+            err.setText("")
+        self.winner.setText("")
+        self.revealed = False
+        self.btn_show.setEnabled(True)
+        self.guess.setFocus()
+        self.guess.selectAll()
+        self.timer.start(int(1000 / self.fps))
+
+    def _next_frame(self):
+        if self.cap is None or self.cur is None:
+            return
+        if self.frame_no > self.cur["end"]:
+            self.cap.set(cv2.CAP_PROP_POS_FRAMES, self.cur["start"])
+            self.frame_no = self.cur["start"]
+        ok, frame = self.cap.read()
+        if not ok:
+            self.frame_no = self.cur["end"] + 1
+            return
+        box = self.cur["boxes"].get(self.frame_no)
+        if box is not None:
+            x1, y1, x2, y2 = (int(round(c)) for c in box)
+            cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 215, 255), 6)
+            label = f"{self.cur['gercek']:.0f} km/sa" if self.revealed else "?  km/sa"
+            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 1.6, 4)
+            ty = max(th + 14, y1)
+            cv2.rectangle(frame, (x1, ty - th - 14), (x1 + tw + 14, ty), (0, 215, 255), -1)
+            cv2.putText(frame, label, (x1 + 7, ty - 8), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (20, 33, 61), 4, cv2.LINE_AA)
+        self.frame_no += 1
+        img = to_qimage(frame)
+        self.view.setPixmap(QPixmap.fromImage(img).scaled(self.view.size(), Qt.KeepAspectRatio,
+                                                          Qt.SmoothTransformation))
+
+    def reveal(self):
+        if self.cur is None or self.revealed:
+            return
+        self.revealed = True
+        self.btn_show.setEnabled(False)
+        g, t, u = self.cur["gercek"], self.cur["tahmin"], float(self.guess.value())
+        es, eu = t - g, u - g
+        self.r_lbl["gercek"][0].setText(f"{g:.1f} km/sa")
+        self.r_lbl["sistem"][0].setText(f"{t:.1f} km/sa")
+        self.r_lbl["sistem"][1].setText(f"fark {es:+.1f}")
+        self.r_lbl["sen"][0].setText(f"{u:.0f} km/sa")
+        self.r_lbl["sen"][1].setText(f"fark {eu:+.1f}")
+        if abs(eu) < abs(es):
+            self.winner.setText(f"<span style='color:{GREEN}'>Tebrikler, PikselRadar'ı geçtin! 🎉</span>")
+        elif abs(eu) <= 5:
+            self.winner.setText(f"<span style='color:{BLUE}'>Çok yakın! Ama PikselRadar daha yakın.</span>")
+        else:
+            self.winner.setText(f"<span style='color:{RED}'>PikselRadar kazandı.</span> "
+                                f"<span style='color:{MUTED}; font-weight:400'>Sen {abs(eu):.0f} km/sa, "
+                                f"sistem {abs(es):.1f} km/sa yanıldı.</span>")
+        s = self.score
+        s["tur"] += 1
+        s["ziyaretci"] += abs(eu)
+        s["sistem"] += abs(es)
+        s["kazanan_sistem"] += int(abs(es) <= abs(eu))
+        self._save_score()
+        self._show_score()
+
+    def _show_score(self):
+        s = self.score
+        if not s["tur"]:
+            self.lbl_score.setText("<b>Bugünün skoru:</b> henüz tur oynanmadı.")
+            return
+        self.lbl_score.setText(
+            f"<b>Bugünün skoru</b> ({s['tur']} tur): ziyaretçiler ortalama <b>{s['ziyaretci'] / s['tur']:.1f} km/sa</b>, "
+            f"PikselRadar ortalama <b>{s['sistem'] / s['tur']:.1f} km/sa</b> yanıldı. "
+            f"PikselRadar {s['kazanan_sistem']} / {s['tur']} turu kazandı.")
+
+    def reset_score(self):
+        if QMessageBox.question(self, "Skoru sıfırla", "Bugünün skoru silinsin mi?") == QMessageBox.Yes:
+            self.score = dict(tur=0, ziyaretci=0.0, sistem=0.0, kazanan_sistem=0)
+            self._save_score()
+            self._show_score()
+
+    def showEvent(self, e):
+        if self.cur is not None:
+            self.timer.start(int(1000 / self.fps))
+        super().showEvent(e)
+
+    def hideEvent(self, e):
+        self.timer.stop()
+        super().hideEvent(e)
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -403,6 +633,10 @@ class MainWindow(QMainWindow):
                                     suffix=" km/sa")
         self.limit.setMinimumHeight(34)
         bar.addWidget(self.limit)
+        bar.addSpacing(12)
+        self.chk_loop = QCheckBox("Sergi modu (döngü)")
+        self.chk_loop.setToolTip("Video bitince sonuçlar birkaç saniye gösterilir, sonra video kendiliğinden baştan başlar.")
+        bar.addWidget(self.chk_loop)
         bar.addSpacing(16)
         bar.addWidget(self.lbl_video, 1)
         bar.addWidget(self.lbl_mode)
@@ -416,6 +650,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._live_tab(), "Canlı")
         self.tabs.addTab(self._results_tab(), "Sonuçlar")
         self.tabs.addTab(self._compare_tab(), "Gerçek ile karşılaştırma")
+        self.game = GuessGame(ROOT / self.cfg["output"]["dir"], self.cfg["video"]["fps"])
+        self.tabs.addTab(self.game, "🎯 Hızı tahmin et")
         self.setCentralWidget(root)
 
         self.btn_open.clicked.connect(self.choose_video)
@@ -593,7 +829,8 @@ class MainWindow(QMainWindow):
         self.canvas.draw()
         self.last_result = None
         self.cfg["speed"]["limit_kmh"] = float(self.limit.value())
-        self.tabs.setCurrentIndex(0)
+        if self.tabs.currentWidget() is not self.game:  # oyun oynanırken sekmeyi değiştirme
+            self.tabs.setCurrentIndex(0)
         self.btn_start.setEnabled(False)
         self.btn_open.setEnabled(False)
         self.btn_stop.setEnabled(True)
@@ -654,9 +891,20 @@ class MainWindow(QMainWindow):
         self.btn_open.setEnabled(True)
         self.btn_stop.setEnabled(False)
 
+    def _switch_tab(self, i: int):
+        if self.tabs.currentWidget() is not self.game:
+            self.tabs.setCurrentIndex(i)
+
+    def _loop_restart(self):
+        if self.chk_loop.isChecked() and self.video and self.btn_start.isEnabled():
+            self.start()
+
     def on_finished(self, r: dict):
         self.last_result = r
         self._reset_buttons()
+        self.game.pool = []  # yeni sonuçlar oyuna da girsin
+        if self.chk_loop.isChecked() and not r["durduruldu"]:
+            QTimer.singleShot(10000, self._loop_restart)
         for i in range(6):
             if not self.cards[i].info.text().startswith("Kalibrasyon yok"):
                 self.cards[i].set_state("done", self.cards[i].info.text())
@@ -678,12 +926,12 @@ class MainWindow(QMainWindow):
         if res is not None and st is not None:
             self.cards[6].set_state("done", f"MAE {st['MAE']:.2f} km/sa · {st['hiz_olculen']}/{st['gt_arac']} araç")
             self._fill_compare(res, st)
-            self.tabs.setCurrentIndex(2)
+            self._switch_tab(2)
         else:
             self.cmp_note.setText("<b>Bu videonun gerçek hız etiketi yok</b> (yanında aynı adlı .xml dosyası yok), "
                                   "bu yüzden karşılaştırma yapılamaz. Karşılaştırma için demo_videolar klasöründeki "
                                   "SetXX_…s.mp4 videolarından birini seçin.")
-            self.tabs.setCurrentIndex(1)
+            self._switch_tab(1)
 
     def _fill_results(self, ok: pd.DataFrame, tracks: pd.DataFrame):
         first_t = tracks.groupby("id").t.min()
@@ -746,6 +994,8 @@ class MainWindow(QMainWindow):
         self.canvas.draw()
 
     def closeEvent(self, e):
+        self.chk_loop.setChecked(False)
+        self.game.timer.stop()
         if self.worker:
             self.worker.stop()
         if self.thread and self.thread.isRunning():
