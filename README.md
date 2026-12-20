@@ -63,6 +63,8 @@ python scripts/download_data.py --sets 1 2 3 4 5 --demo
 python scripts/arayuz.py
 ```
 
+Windows'ta depo klasöründeki **`Arayuzu_Ac.bat`** dosyasına çift tıklayarak da açılır (`.venv` varsa onu kullanır).
+
 1. **📂 Video seç** → **▶ Başlat**. Canlı sekmede video üzerinde kutular, kimlikler ve hızlar; sağda 7 modülün
    anlık durumu (kare başına süreleriyle) ve hızı ölçülen araçlar listesi görünür.
 2. Video bitince **Sonuçlar** sekmesinde araç başına hız tablosu (sınırı aşanlar kırmızı); videonun yanında aynı adlı
