@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBo
                                QMessageBox, QProgressBar, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
 
-from .calibration import Calibration, homography_from_points, rectangle_world, to_world
+from .calibration import Calibration, birds_eye, homography_from_points, rectangle_world, to_world
 from .config import ROOT, load_config, repo_path
 from .detector import VEHICLE_CLASSES
 from .evaluate import error_stats
@@ -45,6 +45,8 @@ CONFIG = ROOT / "configs" / "utfpr.yaml"
 DEMO_DIR = ROOT.parent / "demo_videolar"
 
 INK, PAPER, BLUE, RED, GREEN, MUTED = "#14213D", "#F7F6F2", "#2A78D6", "#D64545", "#0F7A3D", "#4A5568"
+
+BEV_EMPTY = "Kalibrasyon yapılınca\nyolun kuş bakışı\ngörünüşü burada çıkar"
 
 MODULES = [
     ("1", "Video okuma", "video_io.py"),
@@ -61,6 +63,66 @@ def to_qimage(bgr: np.ndarray) -> QImage:
     rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     h, w = rgb.shape[:2]
     return QImage(rgb.data, w, h, 3 * w, QImage.Format_RGB888).copy()
+
+
+# ======================================================================== kuş bakışı harita
+class BirdsEyeMap:
+    """Yolun yukarıdan görünüşü: homografi (H) ile düzeltilmiş kare + araçların yoldaki konumu (metre).
+
+    Hız, bu görüntüden değil doğrudan araç noktalarının metre konumundan hesaplanır; harita aynı H'nin
+    ne yaptığını gösterir. x_range / y_range metre cinsinden gösterilen alandır.
+    """
+
+    HEIGHT_PX = 460
+
+    def __init__(self, cal: Calibration, roi: tuple[int, int], frame_width: int,
+                 x_range: tuple[float, float] | None = None, y_range: tuple[float, float] | None = None):
+        self.H, self.rect = cal.H, cal.world_points
+        if x_range is None:  # genel durum: kalibrasyon dikdörtgeninin çevresi
+            (xa, ya), (xb, yb) = self.rect.min(axis=0), self.rect.max(axis=0)
+            y_range = (ya - 0.15 * (yb - ya), yb + 0.3 * (yb - ya))
+            half = max(0.8 * (xb - xa), 0.4 * (y_range[1] - y_range[0]))
+            x_range = ((xa + xb) / 2 - half, (xa + xb) / 2 + half)
+        self.x_range, self.y_range = x_range, y_range
+        self.ppm = self.HEIGHT_PX / (y_range[1] - y_range[0])
+        # ölçüm bölgesinin üst ve alt sınırı (videodaki mavi çizgiler) haritada
+        self.roi_lines = [to_world(self.H, [(0, y), (frame_width, y)]) for y in roi]
+
+    def _px(self, xy) -> tuple[int, int]:
+        lim = 20000  # çok uzak noktalar OpenCV'nin tamsayı sınırını aşmasın
+        u = (xy[0] - self.x_range[0]) * self.ppm
+        v = (self.y_range[1] - xy[1]) * self.ppm
+        return int(np.clip(u, -lim, lim)), int(np.clip(v, -lim, lim))
+
+    def draw(self, frame: np.ndarray, cars=()) -> np.ndarray:
+        """cars: (id, metre konumları [eski..yeni], sınırı aştı mı) listesi."""
+        img = birds_eye(frame, self.H, self.x_range, self.y_range, self.ppm)
+        h, w = img.shape[:2]
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        for line in self.roi_lines:
+            cv2.line(img, self._px(line[0]), self._px(line[1]), (230, 180, 30), 1, cv2.LINE_AA)
+        cv2.polylines(img, [np.array([self._px(q) for q in self.rect], np.int32)], True, (0, 215, 255), 2, cv2.LINE_AA)
+        # metre cetveli (sol kenar)
+        span = self.y_range[1] - self.y_range[0]
+        step = next((k for k in (1, 2, 5, 10, 20, 50) if span / k <= 8), 100)
+        for m in range(int(np.ceil(self.y_range[0] / step)) * step, int(self.y_range[1]) + 1, step):
+            v = self._px((0, m))[1]
+            if 12 < v < h - 4:
+                cv2.line(img, (0, v), (8, v), (255, 255, 255), 2)
+                for color, th in (((0, 0, 0), 3), ((255, 255, 255), 1)):
+                    cv2.putText(img, f"{m} m", (12, v + 5), font, 0.55, color, th, cv2.LINE_AA)
+        for tid, path, viol in cars:
+            color = (60, 60, 230) if viol else (0, 200, 0)
+            pts = [self._px(q) for q in path]
+            if len(pts) > 1:
+                cv2.polylines(img, [np.array(pts, np.int32)], False, color, 2, cv2.LINE_AA)
+            u, v = pts[-1]
+            if 0 <= u < w and 0 <= v < h:
+                cv2.circle(img, (u, v), 8, color, -1, cv2.LINE_AA)
+                cv2.circle(img, (u, v), 8, (255, 255, 255), 2, cv2.LINE_AA)
+                for c, th in (((0, 0, 0), 5), ((255, 255, 255), 2)):
+                    cv2.putText(img, f"ID {tid}", (u + 12, v + 6), font, 0.65, c, th, cv2.LINE_AA)
+        return img
 
 
 # ======================================================================== canlı hız (yaklaşık)
@@ -105,16 +167,16 @@ class LiveTrack:
 
 # ======================================================================== işçi iş parçacığı
 class Worker(QObject):
-    frame_ready = Signal(QImage, dict)
+    frame_ready = Signal(QImage, object, dict)  # video karesi, kuş bakışı (QImage | None), istatistik
     vehicle_done = Signal(int, str, float, bool)
     finished = Signal(dict)
     failed = Signal(str)
 
     def __init__(self, video: str, cfg: dict, H: np.ndarray | None, gt_xml: str | None, fps: float,
-                 roi: tuple[int, int], display_width: int = 1280):
+                 roi: tuple[int, int], bev: BirdsEyeMap | None = None, display_width: int = 1280):
         super().__init__()
         self.video, self.cfg, self.H, self.gt_xml, self.fps = video, cfg, H, gt_xml, fps
-        self.roi, self.display_width = roi, display_width
+        self.roi, self.bev, self.display_width = roi, bev, display_width
         self._stop = False
 
     def stop(self):
@@ -142,6 +204,7 @@ class Worker(QObject):
         rows, ids_seen, violations = [], set(), 0
         times = {k: deque(maxlen=30) for k in ("okuma", "tespit", "takip", "kalibrasyon", "hiz", "cizim")}
         fps_hist = deque(maxlen=30)
+        trail = max(2, round(self.fps))  # haritada son ~1 saniyenin izi
         t_start = time.perf_counter()
         it = iter(reader)
         idx = 0
@@ -167,7 +230,7 @@ class Worker(QObject):
                 world = to_world(self.H, bc)
             t4 = time.perf_counter()
             # canlı hız
-            boxes, example = [], None
+            boxes, cars, example = [], [], None
             for k, (box, tid) in enumerate(zip(tr.xyxy, tr.ids)):
                 tid = int(tid)
                 spd, fin = None, False
@@ -175,6 +238,7 @@ class Worker(QObject):
                     lt = live.setdefault(tid, LiveTrack())
                     lt.update(idx, world[k], float(box[3]), self.fps, n, self.roi, max_frames, min_s)
                     spd, fin = lt.speed, lt.final
+                    cars.append((tid, lt.xy[-trail:], spd is not None and spd > s["limit_kmh"]))
                     if fin and not lt.reported:
                         lt.reported = True
                         viol = spd is not None and spd > s["limit_kmh"]
@@ -187,6 +251,8 @@ class Worker(QObject):
             # çizim
             small = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
             disp = drawer.draw(small, boxes, f"t = {t:5.1f} s   kare {idx + 1}/{total or '?'}")
+            # harita iki karede bir çizilir: göze akıcı gelir, işleme hızını az etkiler
+            bev = to_qimage(self.bev.draw(frame, cars)) if self.bev is not None and idx % 2 == 0 else None
             t6 = time.perf_counter()
             for k, (a, b) in zip(times, ((t0, t1), (t1, t2), (t2, t3), (t3, t4), (t4, t5), (t5, t6))):
                 times[k].append((b - a) * 1000)
@@ -195,7 +261,7 @@ class Worker(QObject):
                          tespit=len(d), aktif=len(tr), toplam_id=len(ids_seen),
                          olculen=sum(1 for v in live.values() if v.final), ihlal=violations,
                          ornek=example, ms={k: float(np.mean(v)) for k, v in times.items()})
-            self.frame_ready.emit(to_qimage(disp), stats)
+            self.frame_ready.emit(to_qimage(disp), bev, stats)
         reader.close()
         elapsed = time.perf_counter() - t_start
         self.finished.emit(self._finish(rows, idx + 1, elapsed))
@@ -347,16 +413,17 @@ class ModuleCard(QFrame):
         super().__init__()
         self.setObjectName("card")
         g = QGridLayout(self)
-        g.setContentsMargins(10, 6, 10, 6)
-        g.setVerticalSpacing(1)
+        g.setContentsMargins(10, 4, 10, 4)
         self.dot = QLabel("●")
         self.title = QLabel(f"<b>{num}. {title}</b>  <span style='color:{MUTED}'>{sub}</span>")
         self.info = QLabel("Bekliyor")
         self.info.setStyleSheet(f"color:{MUTED}")
+        self.info.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.info.setMinimumWidth(1)  # dar ekranda uzun durum yazısı paneli genişletmesin
         g.addWidget(self.dot, 0, 0)
         g.addWidget(self.title, 0, 1)
-        g.addWidget(self.info, 1, 1)
-        g.setColumnStretch(1, 1)
+        g.addWidget(self.info, 0, 2)
+        g.setColumnStretch(2, 1)
         self.set_state("wait")
 
     def set_state(self, state, text=None):
@@ -364,6 +431,7 @@ class ModuleCard(QFrame):
         self.dot.setStyleSheet(f"color:{color}; font-size:18px")
         if text is not None:
             self.info.setText(text)
+            self.info.setToolTip(text)
 
 
 class GuessGame(QWidget):
@@ -604,6 +672,7 @@ class MainWindow(QMainWindow):
         self.cfg = load_config(CONFIG)
         self.video = None
         self.cal = None
+        self.bev = None
         self.gt_xml = None
         self.fps = None
         self.roi = tuple(self.cfg["speed"]["roi_y_px"])
@@ -684,10 +753,25 @@ class MainWindow(QMainWindow):
             c = ModuleCard(num, title, sub)
             self.cards.append(c)
             right.addWidget(c)
-        right.addWidget(QLabel("<b>Hızı ölçülen araçlar</b>"))
+        bottom = QGridLayout()
+        bottom.addWidget(QLabel("<b>Hızı ölçülen araçlar</b>"), 0, 0)
         self.log = QListWidget()
         self.log.setStyleSheet("font-family: Consolas; font-size: 13px")
-        right.addWidget(self.log, 1)
+        bottom.addWidget(self.log, 1, 0)
+        cap = QLabel(f"<b>Kuş bakışı</b>  <span style='color:{MUTED}'>piksel → metre</span>")
+        cap.setToolTip("Kalibrasyonla (homografi) yukarıdan görünüşe çevrilen yol. Sarı: kalibrasyon dikdörtgeni, "
+                       "mavi: ölçüm bölgesi, noktalar: araçların yoldaki konumu ve son 1 saniyelik izi.")
+        bottom.addWidget(cap, 0, 1)
+        self.bev_label = QLabel(BEV_EMPTY)
+        self.bev_label.setAlignment(Qt.AlignCenter)
+        self.bev_label.setMinimumSize(180, 200)
+        self.bev_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.bev_label.setStyleSheet(f"background:{INK}; color:{PAPER}; border-radius:6px")
+        bottom.addWidget(self.bev_label, 1, 1)
+        bottom.setRowStretch(1, 1)
+        bottom.setColumnStretch(0, 1)
+        bottom.setColumnStretch(1, 1)
+        right.addLayout(bottom, 1)
         h.addWidget(panel, 2)
         return w
 
@@ -803,6 +887,13 @@ class MainWindow(QMainWindow):
                 mode = "Başka video: 4 nokta kalibrasyonu (gerçek hız yok)"
             else:
                 mode = "Başka video: kalibrasyon yok, sadece tespit + takip"
+        self.bev = None
+        self.bev_label.setText(BEV_EMPTY)  # önceki videonun haritasını siler
+        if self.cal is not None:
+            # UTFPR'nin hazır kalibrasyonunda üç şerit + durma çizgisi görünsün; diğerlerinde dikdörtgenin çevresi
+            area = ((-4.5, 7.5), (-1.0, 14.0)) if is_utfpr and self.cal is utfpr_cal else (None, None)
+            self.bev = BirdsEyeMap(self.cal, self.roi, frame.shape[1], *area)
+            self._show_bev(to_qimage(self.bev.draw(frame)))
         self.lbl_video.setText(f"<b>{p.name}</b>  ·  {frame.shape[1]}×{frame.shape[0]}  ·  {self.fps:.2f} FPS")
         self.lbl_mode.setText(mode)
         self.video_label.setPixmap(QPixmap.fromImage(to_qimage(frame)).scaled(
@@ -812,9 +903,9 @@ class MainWindow(QMainWindow):
             c.set_state("wait", "Bekliyor")
         if self.cal is None:
             for i in (3, 4):
-                self.cards[i].set_state("off", "Kalibrasyon yok: bu modül çalışmayacak")
+                self.cards[i].set_state("off", "Kalibrasyon yok")
         if not self.gt_xml:
-            self.cards[6].set_state("off", "Gerçek hız etiketi yok: karşılaştırma yapılamaz")
+            self.cards[6].set_state("off", "Gerçek hız etiketi yok")
 
     # ---------------- çalıştırma
     def start(self):
@@ -841,7 +932,7 @@ class MainWindow(QMainWindow):
             c.set_state("run" if i < 6 else "wait", "Başlıyor…" if i < 6 else "Video bitince çalışacak")
         self.thread = QThread()
         self.worker = Worker(self.video, self.cfg, None if self.cal is None else self.cal.H, self.gt_xml,
-                             self.fps, self.roi)
+                             self.fps, self.roi, self.bev)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.frame_ready.connect(self.on_frame)
@@ -858,7 +949,13 @@ class MainWindow(QMainWindow):
             self.worker.stop()
             self.btn_stop.setEnabled(False)
 
-    def on_frame(self, img: QImage, s: dict):
+    def _show_bev(self, img: QImage):
+        self.bev_label.setPixmap(QPixmap.fromImage(img).scaled(self.bev_label.size(), Qt.KeepAspectRatio,
+                                                               Qt.SmoothTransformation))
+
+    def on_frame(self, img: QImage, bev: QImage | None, s: dict):
+        if bev is not None:
+            self._show_bev(bev)
         self.video_label.setPixmap(QPixmap.fromImage(img).scaled(self.video_label.size(), Qt.KeepAspectRatio,
                                                                  Qt.SmoothTransformation))
         if s["toplam"]:

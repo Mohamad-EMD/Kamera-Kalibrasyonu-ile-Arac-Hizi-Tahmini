@@ -66,7 +66,8 @@ python scripts/arayuz.py
 Windows'ta depo klasöründeki **`Arayuzu_Ac.bat`** dosyasına çift tıklayarak da açılır (`.venv` varsa onu kullanır).
 
 1. **📂 Video seç** → **▶ Başlat**. Canlı sekmede video üzerinde kutular, kimlikler ve hızlar; sağda 7 modülün
-   anlık durumu (kare başına süreleriyle) ve hızı ölçülen araçlar listesi görünür.
+   anlık durumu (kare başına süreleriyle), hızı ölçülen araçlar listesi ve **kuş bakışı** harita görünür: homografiyle
+   yukarıdan görünüşe çevrilen yol, araçların metre cinsinden konumu ve son 1 saniyelik izi.
 2. Video bitince **Sonuçlar** sekmesinde araç başına hız tablosu (sınırı aşanlar kırmızı); videonun yanında aynı adlı
    `.xml` gerçek hız etiketi varsa **Gerçek ile karşılaştırma** sekmesinde MAE/RMSE, araç araç tablo ve grafik.
 3. Video seçilince kalibrasyon penceresi açılır: ilk karede yol üzerindeki bir dikdörtgenin 4 köşesine tıklanıp
